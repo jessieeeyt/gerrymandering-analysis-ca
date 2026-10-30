@@ -1,6 +1,6 @@
 ---
-title: Your Title Here
-author: Your Name Here
+title: Project 4 - Gerrymanding
+author: Yi Torng Chin
 format: dashboard
 ---
 
@@ -52,28 +52,216 @@ project_files/ folder, the _extensions/ folder, and data/clean/.
 #| include: false
 # Load the packages you use here.
 library(tidyverse)
+library(gt)
+library(readxl)
 ```
 
 ```{r}
 #| label: part-2
 #| include: false
-# Your code here.
 
-# Example (delete): save the plot as an object; the Data Cleaning page prints it.
-example_plot <- ggplot(mpg, aes(x = displ, y = hwy)) +
-  geom_point()
+path <- "data/state_g24_sov_data_by_g24_srprec.csv"
+
+# Problem 1: column types
+# Default read: vote columns come in as text because of "***"
+votes_raw <- read_csv(path, show_col_types = FALSE)
+n_text_cols <- sum(sapply(votes_raw, is.character))
+
+# Problem 2: masked "***" values
+# Count rows where the votes are hidden
+n_masked <- sum(votes_raw$CNGDEM01 == "***")
+
+# Fix 1 + 2: read "***" as NA, keep ID codes as text
+votes <- read_csv(path,
+                  na = c("", "NA", "***"),
+                  col_types = cols(FIPS = "c", SRPREC = "c", SRPREC_KEY = "c"),
+                  show_col_types = FALSE)
+
+# Flag the masked rows instead of deleting them
+votes <- votes |>
+  mutate(masked = is.na(CNGDEM01))
+
+# Problem 3: columns that are all 0
+# Find them, then drop them
+zero_cols <- votes |>
+  select(where(~ all(.x == 0, na.rm = TRUE))) |>
+  names()
+
+votes <- votes |>
+  select(-all_of(zero_cols))
+
+# Problem 4: check values and duplicates
+tbl_checks <- votes |>
+  summarise(
+    duplicate_keys = sum(duplicated(SRPREC_KEY)),
+    counties = n_distinct(COUNTY),
+    min_district = min(CDDIST),
+    max_district = max(CDDIST),
+    district_0_rows = sum(CDDIST == 0)
+  ) |>
+  pivot_longer(everything(), names_to = "check", values_to = "result")
+
+# Fix 4: remove the precinct with district 0
+votes <- votes |>
+  filter(CDDIST != 0)
+
+# Save the clean data and its size
+write_csv(votes, "data/clean/votes_clean.csv")
+clean_dims <- dim(votes)
 ```
 
 ```{r}
 #| label: part-3
 #| include: false
-# Your code here.
+library(tidyverse)
+library(readxl)
+library(gt)
+
+votes <- read_csv("data/clean/votes_clean.csv", show_col_types = FALSE)
+
+# Check: my district totals vs the official totals
+# Official file: one block per district, keep the "District Totals" rows
+official <- read_excel("data/g24-results-by-district.xlsx",
+                       col_names = c("label", "cand1", "cand2")) |>
+  mutate(district = parse_number(if_else(str_detect(label, "Congressional"), label, NA))) |>
+  fill(district) |>
+  filter(label == "District Totals") |>
+  mutate(official_votes = as.numeric(cand1) + as.numeric(cand2)) |>
+  select(district, official_votes)
+
+# Add up my precincts by district (all House candidate columns)
+mine <- votes |>
+  group_by(district = CDDIST) |>
+  summarise(my_votes = sum(across(starts_with("CNG")), na.rm = TRUE))
+
+# Join and compare
+check <- mine |>
+  left_join(official, by = "district") |>
+  mutate(pct_diff = 100 * (my_votes - official_votes) / official_votes)
+
+plot_check <- ggplot(check, aes(x = district, y = pct_diff)) +
+  geom_col() +
+  labs(x = "Congressional district", y = "% difference (mine - official)")
+
+# Results per district: the top 2 candidates and the margin
+races <- votes |>
+  group_by(district = CDDIST) |>
+  summarise(across(starts_with("CNG"), ~ sum(.x, na.rm = TRUE))) |>
+  pivot_longer(-district, names_to = "candidate", values_to = "votes") |>
+  filter(votes > 0) |>
+  mutate(party = str_sub(candidate, 4, 6)) |>
+  arrange(district, desc(votes)) |>
+  group_by(district) |>
+  summarise(
+    winner = first(party),
+    parties = paste(sort(party), collapse = " vs "),
+    margin = 100 * (first(votes) - last(votes)) / sum(votes)
+  )
+
+# Q1: closest races and biggest blowouts
+plot_margin <- ggplot(races, aes(x = reorder(factor(district), margin),
+                                 y = margin, fill = winner)) +
+  geom_col() +
+  coord_flip() +
+  scale_fill_manual(values = c(DEM = "steelblue", REP = "firebrick")) +
+  labs(x = "District", y = "Winning margin (%)", fill = "Winner")
+
+# Q2: how many districts did each party win?
+tbl_wins <- races |>
+  count(winner, name = "districts_won")
+
+# Q3: which parties were the most competitive against each other?
+tbl_parties <- races |>
+  group_by(parties) |>
+  summarise(districts = n(),
+            avg_margin = round(mean(margin), 1),
+            closest = round(min(margin), 1)) |>
+  arrange(avg_margin)
 ```
 
 ```{r}
 #| label: part-4
 #| include: false
-# Your code here.
+
+votes <- read_csv("data/clean/votes_clean.csv", show_col_types = FALSE)
+
+# Democrat and Republican House votes in each district
+# (all CNGDEM columns = Democrat, all CNGREP columns = Republican)
+districts <- votes |>
+  group_by(district = CDDIST) |>
+  summarise(
+    dem = sum(across(starts_with("CNGDEM")), na.rm = TRUE),
+    rep = sum(across(starts_with("CNGREP")), na.rm = TRUE)
+  ) |>
+  mutate(
+    dem_share = dem / (dem + rep),
+    winner = if_else(dem > rep, "DEM", "REP")
+  )
+
+# Seats and share of the two-party vote
+dem_seats <- sum(districts$winner == "DEM")
+rep_seats <- sum(districts$winner == "REP")
+dem_vote_share <- sum(districts$dem) / sum(districts$dem + districts$rep)
+
+# Mean-median score: middle district's Dem share minus the average Dem share
+# (positive = the map helps Democrats)
+mean_share <- mean(districts$dem_share)
+median_share <- median(districts$dem_share)
+mean_median <- median_share - mean_share
+
+plot_shares <- ggplot(districts, aes(x = dem_share,
+                                     y = reorder(factor(district), dem_share),
+                                     color = winner)) +
+  geom_point() +
+  geom_vline(xintercept = 0.5, linetype = "dotted") +
+  geom_vline(xintercept = mean_share, color = "black") +
+  geom_vline(xintercept = median_share, color = "black", linetype = "dashed") +
+  scale_color_manual(values = c(DEM = "steelblue", REP = "firebrick")) +
+  labs(x = "Democrat share of the two-party vote",
+       y = "District", color = "Winner",
+       caption = "Solid line = mean, dashed line = median, dotted = 50%")
+
+# Wasted votes: a function, as the tip suggests
+# Loser: every vote is wasted. Winner: every vote above 50% is wasted.
+wasted_votes <- function(a, b) {
+  if_else(a > b, a - (a + b) / 2, a)
+}
+
+districts <- districts |>
+  mutate(
+    dem_wasted = wasted_votes(dem, rep),
+    rep_wasted = wasted_votes(rep, dem)
+  )
+
+# Efficiency gap: (Rep wasted - Dem wasted) / all votes
+# (positive = the map helps Democrats)
+efficiency_gap <- (sum(districts$rep_wasted) - sum(districts$dem_wasted)) /
+  sum(districts$dem + districts$rep)
+
+# Total wasted votes for each party
+wasted_totals <- tibble(
+  party = c("DEM", "REP"),
+  wasted = c(sum(districts$dem_wasted), sum(districts$rep_wasted))
+)
+
+plot_wasted <- ggplot(wasted_totals, aes(x = party, y = wasted, fill = party)) +
+  geom_col() +
+  scale_fill_manual(values = c(DEM = "steelblue", REP = "firebrick")) +
+  labs(x = "Party", y = "Total wasted votes") +
+  theme(legend.position = "none")
+
+# All results in one table
+tbl_summary <- tibble(
+  statistic = c("Democrat seats", "Republican seats",
+                "Democrat share of seats (%)",
+                "Democrat share of two-party vote (%)",
+                "Mean-median score (%)", "Efficiency gap (%)"),
+  value = c(dem_seats, rep_seats,
+            round(100 * dem_seats / (dem_seats + rep_seats), 1),
+            round(100 * dem_vote_share, 1),
+            round(100 * mean_median, 1),
+            round(100 * efficiency_gap, 1))
+)
 ```
 
 ```{r}
@@ -98,28 +286,177 @@ example_plot <- ggplot(mpg, aes(x = displ, y = hwy)) +
 
 # About the Data {scrolling="true"}
 
-[Your answer here.]
+1. What did Proposition 50 do, and how long does the AB 604 map stay in effect?
+- Proposition 50 replaced California's existing congressional district map with a new map drawn by the state legislature through AB 604. The new map is intended to increase Democratic representation and will be used through the 2030 election cycle.
 
-# Data Cleaning
+2. Who drew the AB 604 map, and how is this different from before?
+- The AB 604 map was drawn by the California State Legislature. Previously, California's congressional districts were drawn by the independent California Citizens Redistricting Commission after each decennial census.
 
-[Your answer here.]
+3. What documents and data does the Secretary of State publish about the election?
+- The California Secretary of State publishes official election results, Statements of Vote, voter registration statistics, and county-level results. It also provides election documents and information about Proposition 50.
+
+4. Who runs the Statewide Database, where is it housed, and what is it for?
+- The Statewide Database is housed at UC Berkeley and serves as California's official redistricting database. It collects and organizes election and registration data from all 58 counties for research and redistricting purposes.
+
+5. What data products does it publish for the 2024 General Election?
+- The Statewide Database provides Statement of Vote (SOV), Statement of Registration (SOR), voter participation data, and geographic files. These include precinct-level election results and geographic information for mapping and redistricting.
+
+6. What do its notes say about the limits of the data?
+- The 2024 data contain limitations, including incomplete or mismatched results for Madera County and masked vote counts in precincts with fewer than ten voters. Some temporary data-processing artifacts may also affect the datasets.
+
+7. How do census blocks, SV precincts, SR precincts, congressional districts, and counties relate to one another?
+- Census blocks are small geographic units that can be grouped into precincts, counties, and congressional districts. Precincts and congressional districts may cross county boundaries, while congressional districts can contain areas from multiple counties.
+
+8. Why is an SR precinct always a geographic area, while an SV precinct may not be?
+- An SV precinct is an administrative voting unit and may be divided into groups that do not represent separate geographic areas. An SR precinct is specifically constructed by the Statewide Database as a geographic unit for spatial analysis.
+
+9. Votes are counted and reported by SV precinct. How does the SWDB produce SR precinct counts, and what does that mean?
+- The Statewide Database uses precinct conversion information to reorganize SV precinct voting results into geographically consistent SR precincts. Therefore, SR precinct counts are processed versions of the original voting results rather than independently counted votes.
+
+
+# Data Cleaning {scrolling="true"}
+
+## Row
+
+::: {.card title="1. Column types"}
+**Evidence:** a plain `read_csv()` reads 49 of 76 columns as text. The vote columns should be numbers, but `***` values make R read them as text.
+
+**Fix:** read `***` as `NA`, so the vote columns become numbers. ID codes (`FIPS`, `SRPREC`, `SRPREC_KEY`) stay text so leading zeros and letters aren't lost.
+
+**Rows affected:** all rows, 44 columns.
+:::
+
+::: {.card title="2. Masked values (***)"}
+**Evidence:** 1,974 precincts have their votes hidden as `***`. They are tiny precincts, hidden for privacy (the Statewide Database disclaimer).
+
+**Fix:** kept the rows and flagged them with a `masked` column. They are under 0.05% of voters, so they can't change a result.
+
+**Rows affected:** 1,974.
+:::
+
+## Row
+
+::: {.card title="3. Empty columns"}
+**Evidence:** 20 columns (like `DEMREG`, `ABSVOTE`) are 0 in every row.
+
+**Fix:** dropped them. They hold no information.
+
+**Rows affected:** none removed, 20 columns removed.
+:::
+
+::: {.card title="4. Values and duplicates"}
+**Evidence:** the table below. No duplicate precinct keys, all 58 counties, but 1 precinct has district 0 (California's districts are 1 to 52).
+
+**Fix:** removed that 1 precinct. It isn't in any district.
+
+**Rows affected:** 1.
+:::
 
 ```{r}
-#| title: "Example: delete this"
-example_plot
+#| title: "Value checks"
+gt(tbl_checks)
 ```
+
+## Row
+
+::: {.card title="Clean data"}
+The clean data set has **25,244 rows and 57 columns**, saved to `data/clean/votes_clean.csv`.
+:::
 
 {{< page-code part-2 >}}
 
-# Exploratory Analysis
+# Exploratory Data Analysis {scrolling="true"}
 
-[Your answer here.]
+## Row
+
+::: {.card title="Check: my totals vs the official totals"}
+**Question:** when I add up my precincts by district, do my House vote totals match `g24-results-by-district.xlsx`?
+
+**Answer:** almost. In every district my total is a little lower, by at most 0.4%, and every district has the same winner. My totals are lower because I removed the masked (`***`) votes and the district-0 precinct. CD 13 has the biggest gap (0.4%): it includes Madera County, which the Statewide Database warns is incomplete.
+:::
+
+```{r}
+#| title: "% difference by district"
+plot_check
+```
+
+## Row
+
+```{r}
+#| title: "Winning margin by district"
+plot_margin
+```
+
+::: {.card title="Q1: Which races were closest, and which were blowouts?"}
+**Answer:** CD 13 and CD 45 were the closest, each won by about 0.2% of the vote. The biggest blowout was CD 11, won by 62%.
+
+*Winning margin = (winner's votes - runner-up's votes) / all votes in the race.*
+:::
+
+## Row
+
+```{r}
+#| title: "Districts won by each party"
+gt(tbl_wins)
+```
+
+::: {.card title="Q2: How many districts did each party win?"}
+**Answer:** Democrats won 43 of California's 52 districts, and Republicans won 9.
+:::
+
+## Row
+
+```{r}
+#| title: "Winning margin by the two parties"
+gt(tbl_parties)
+```
+
+::: {.card title="Q3: Which parties were the most competitive against each other?"}
+**Answer:** on average, Democrat vs Democrat races were the closest (19.5% margin), then Democrat vs Republican (24.4%). But the very closest races were all Democrat vs Republican: both 0.2% races were D vs R.
+:::
 
 {{< page-code part-3 >}}
 
-# Partisan Advantage
+# Partisan Advantage {scrolling="true"}
 
-[Your answer here.]
+## Row
+
+```{r}
+#| title: "Partisan advantage under the 2024 map"
+gt(tbl_summary)
+```
+
+::: {.card title="Seats vs votes"}
+Democrats won **60.7%** of the two-party vote but **43 of 52 seats (82.7%)**. Republicans won 39.3% of the vote and 9 seats.
+
+*Two-party vote = only Democrat and Republican votes, so other candidates are left out. In the 4 districts with two candidates from the same party, the district counts as 100% for that party, and the Independent's votes in CD 37 are left out.*
+:::
+
+## Row
+
+```{r}
+#| title: "Democrat vote share in each district"
+plot_shares
+```
+
+::: {.card title="Mean-median score: +1.5%"}
+**What it is:** the Democrat share in the middle (median) district minus the average (mean) Democrat share across all districts.
+
+**Answer:** the median district is 63.1% Democrat and the mean is 61.5%, so the score is **+1.5%**. A positive score means the map slightly helps Democrats: the middle district is a bit more Democratic than the average district.
+:::
+
+## Row
+
+```{r}
+#| title: "Total wasted votes"
+plot_wasted
+```
+
+::: {.card title="Efficiency gap: +9.2%"}
+**What it is:** a vote is "wasted" if it goes to a losing candidate, or to a winner beyond the 50% needed to win. The efficiency gap is (Republican wasted - Democrat wasted) / all votes.
+
+**Answer:** Republicans wasted about 4.46 million votes and Democrats about 3.07 million, so the gap is **+9.2%**. A positive gap means the map helps Democrats. Many people treat a gap above 7% as a sign of a big partisan advantage.
+:::
 
 {{< page-code part-4 >}}
 

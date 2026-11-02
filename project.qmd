@@ -54,6 +54,7 @@ project_files/ folder, the _extensions/ folder, and data/clean/.
 library(tidyverse)
 library(gt)
 library(readxl)
+library(sf)
 ```
 
 ```{r}
@@ -269,7 +270,72 @@ tbl_summary <- tibble(
 #| include: false
 #| cache: true
 #| cache.extra: !expr knitr::knit_code$get("part-2")
-# Your code here.
+# Clean vote data from Part 2 (keep the precinct ID as text so leading 0s stay)
+votes5 <- read_csv("data/clean/votes_clean.csv",
+                   col_types = cols(SRPREC_KEY = "c"),
+                   show_col_types = FALSE) |>
+  mutate(
+    dem = rowSums(pick(starts_with("CNGDEM")), na.rm = TRUE),
+    rep = rowSums(pick(starts_with("CNGREP")), na.rm = TRUE)
+  ) |>
+  select(SRPREC_KEY, dem, rep)
+
+# Step 1: SR precinct shapes, fixed as the instructions say
+sr_shp <- st_read("data/shapefiles/srprec_state_g24_v01_shp", quiet = TRUE) |>
+  st_transform(3310) |>          # switch to equal area projection first
+  st_set_precision(1) |>         # snap points to 1 m grid
+  st_make_valid() |>             # fix self-intersections/bow-ties
+  st_collection_extract("POLYGON")
+
+# The fix above splits some precincts into several pieces (one row each).
+# Put each precinct's pieces back into one row, so its votes aren't copied.
+sr_shp <- sr_shp |>
+  filter(!is.na(SRPREC_KEY)) |>
+  group_by(SRPREC_KEY) |>
+  summarise(do_union = FALSE)
+
+# Step 2: join the votes onto the shapes (only precincts that have a shape)
+precincts <- sr_shp |>
+  inner_join(votes5, by = "SRPREC_KEY")
+
+# Step 3: AB 604 districts, in the same projection
+ab604 <- st_read("data/shapefiles/AB604/AB604.shp", quiet = TRUE) |>
+  st_transform(3310) |>
+  st_make_valid()
+
+# Step 4: area-weighted interpolation (votes are counts, so extensive = TRUE)
+new_votes <- st_interpolate_aw(precincts[c("dem", "rep")], ab604,
+                               extensive = TRUE)
+new_votes$district <- ab604$DISTRICT
+
+# Estimated votes and winner in each new district
+new_districts <- new_votes |>
+  st_drop_geometry() |>
+  mutate(
+    dem = round(dem),
+    rep = round(rep),
+    dem_share = dem / (dem + rep),
+    winner = if_else(dem > rep, "DEM", "REP")
+  ) |>
+  arrange(district)
+
+# Check: did the allocation keep every vote?
+tbl_vote_check <- tibble(
+  step = c("Clean data (Part 2)",
+           "Precincts with a shape",
+           "New AB 604 districts"),
+  dem = c(sum(votes5$dem), sum(precincts$dem), sum(new_districts$dem)),
+  rep = c(sum(votes5$rep), sum(precincts$rep), sum(new_districts$rep))
+) |>
+  mutate(total = dem + rep,
+         pct_kept = round(100 * total / first(total), 4))
+
+# Table for the page: estimated votes in each new district
+tbl_new <- new_districts |>
+  select(district, dem, rep, winner)
+
+new_dem_seats <- sum(new_districts$winner == "DEM")
+new_rep_seats <- sum(new_districts$winner == "REP")
 ```
 
 ```{r}
@@ -460,8 +526,42 @@ plot_wasted
 
 {{< page-code part-4 >}}
 
-# Re-running the 2024 Election
+# Re-running the 2024 Election {scrolling="true"}
 
-[Your answer here.]
+## Row {height = 20%}
+
+::: {.card title="Approach: area-weighted interpolation"}
+**What I did:** I put each SR precinct's 2024 House votes on the map, then used `st_interpolate_aw()` to move them into the 52 new AB 604 districts. If a new district line cuts a precinct, each side gets votes in proportion to its share of the precinct's **area**.
+
+**The assumption:** voters are spread **evenly** across each precinct. This isn't quite true (parks and empty land have no voters), so the estimates have some error.
+
+**Steps:** fix the precinct shapes (as the instructions suggest), put each precinct's pieces back into one row, join the votes, transform both maps to EPSG 3310, then interpolate with `extensive = TRUE` because votes are counts.
+:::
+
+::: {.card title="Result"}
+Under the AB 604 map, Democrats would have won **46** seats and Republicans **6** (the 2024 map gave 43 and 9).
+:::
+
+## Row {height = 20%}
+
+```{r}
+#| title: "Check: were all the votes kept?"
+gt(tbl_vote_check) |>
+  tab_options(table.width = pct(100))
+```
+
+::: {.card title="Check: almost every vote kept"}
+The new districts hold **15,059,475** of the **15,059,498** Democrat and Republican votes in my clean data (99.9998%). The **23** missing votes are from 2 precincts that have no shape in the shapefile, so they can't be placed on a map.
+
+One problem I caught: the shape-fixing code splits some precincts into several pieces, one row each. Joining votes onto those rows copied the votes and gave **102%**. Putting each precinct's pieces back into one row fixed it.
+:::
+
+## Row {height = 50%}
+
+```{r}
+#| title: "Estimated 2024 votes in each AB 604 district"
+gt(tbl_new) |>
+  tab_options(table.width = pct(100))
+```
 
 {{< page-code part-5 >}}

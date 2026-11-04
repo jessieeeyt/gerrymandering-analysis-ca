@@ -85,7 +85,7 @@ votes <- votes |>
 # Problem 3: columns that are all 0
 # Find them, then drop them
 zero_cols <- votes |>
-  select(where(~ all(.x == 0, na.rm = TRUE))) |>
+  select(where(function(col) all(col == 0, na.rm = TRUE))) |>
   names()
 
 votes <- votes |>
@@ -105,6 +105,22 @@ tbl_checks <- votes |>
 # Fix 4: remove the precinct with district 0
 votes <- votes |>
   filter(CDDIST != 0)
+
+# Same checks again, after cleaning
+tbl_checks_after <- votes |>
+  summarise(
+    duplicate_keys = sum(duplicated(SRPREC_KEY)),
+    counties = n_distinct(COUNTY),
+    min_district = min(CDDIST),
+    max_district = max(CDDIST),
+    district_0_rows = sum(CDDIST == 0)
+  ) |>
+  pivot_longer(everything(), names_to = "check", values_to = "after")
+
+# Put before and after side by side
+tbl_checks_both <- tbl_checks |>
+  rename(before = result) |>
+  left_join(tbl_checks_after, by = "check")
 
 # Save the clean data and its size
 write_csv(votes, "data/clean/votes_clean.csv")
@@ -147,7 +163,7 @@ plot_check <- ggplot(check, aes(x = district, y = pct_diff)) +
 # Results per district: the top 2 candidates and the margin
 races <- votes |>
   group_by(district = CDDIST) |>
-  summarise(across(starts_with("CNG"), ~ sum(.x, na.rm = TRUE))) |>
+  summarise(across(starts_with("CNG"), function(col) sum(col, na.rm = TRUE))) |>
   pivot_longer(-district, names_to = "candidate", values_to = "votes") |>
   filter(votes > 0) |>
   mutate(party = str_sub(candidate, 4, 6)) |>
@@ -277,6 +293,7 @@ votes5 <- read_csv("data/clean/votes_clean.csv",
   ) |>
   select(SRPREC_KEY, dem, rep)
 
+#Approach A: Area-weighted interpolation
 # Step 1: SR precinct shapes, fixed as the instructions say
 sr_shp <- st_read("data/shapefiles/srprec_state_g24_v01_shp", quiet = TRUE) |>
   st_transform(3310) |>          # switch to equal area projection first
@@ -424,11 +441,25 @@ gt(tbl_compare) |>
 ```
 
 ::: {.card title="Answer to the research question"}
-**Does the AB 604 map increase partisan advantage compared with 2024? Yes.** With the same 2024 votes, Democrats would win **46** seats instead of **43** (Republicans 6 instead of 9). The efficiency gap almost doubles in Democrats' favor, from **−9.2%** to **−17.8%**.
+**Does the AB 604 map increase partisan advantage compared with 2024? Yes.**
 
-The mean-median moves the other way (+1.5% → −2.8%). The new map creates 23 districts where Republicans get 40–50% and narrowly lose (15 before): that is **cracking**. It raises the median district's Republican share, but Republicans still lose it. So no single measure tells the whole story.
+- Same 2024 votes, new lines: Democrats win **46** seats instead of **43** (Republicans **6** instead of **9**).
+- The efficiency gap almost **doubles** in Democrats' favor: **−9.2% → −17.8%**.
 
-**Caveats:** this assumes the same voters, candidates and turnout under new lines; the AB 604 votes are estimated by area, assuming voters are spread evenly; same-party races count as 100% for that party; 23 votes in 2 unmapped precincts are left out.
+**Why does the mean-median disagree?**
+
+- The mean-median moves the other way: **+1.5% → −2.8%**, which alone would suggest a small Republican advantage.
+- The new map **cracks** Republican voters: it spreads them across many districts where they narrowly lose.
+- Districts where Republicans get 40–50% of the vote: **15 → 23**.
+- This raises the **middle district's** Republican share, but Republicans **still lose** it.
+- So the measures disagree: **no single measure tells the whole story**.
+
+**Caveats**
+
+- Assumes the same voters, candidates and turnout under the new lines.
+- AB 604 votes are **estimated by area**, assuming voters are spread evenly.
+- Same-party races count as 100% for that party.
+- 23 votes in 2 unmapped precincts are left out.
 :::
 
 {{< page-code part-6 >}}
@@ -502,8 +533,8 @@ The mean-median moves the other way (+1.5% → −2.8%). The new map creates 23 
 :::
 
 ```{r}
-#| title: "Value checks"
-gt(tbl_checks)
+#| title: "Value checks: before and after cleaning"
+gt(tbl_checks_both)
 ```
 
 ## Row

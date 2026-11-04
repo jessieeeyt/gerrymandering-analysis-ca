@@ -1,5 +1,5 @@
 ---
-title: Project 4 - Gerrymanding
+title: Project 4 - Gerrymandering
 author: Yi Torng Chin
 format: dashboard
 ---
@@ -186,8 +186,7 @@ tbl_parties <- races |>
 
 votes <- read_csv("data/clean/votes_clean.csv", show_col_types = FALSE)
 
-# Democrat and Republican House votes in each district
-# (all CNGDEM columns = Democrat, all CNGREP columns = Republican)
+# Democrat and Republican House votes in each 2024 district
 districts <- votes |>
   group_by(district = CDDIST) |>
   summarise(
@@ -195,54 +194,51 @@ districts <- votes |>
     rep = sum(across(starts_with("CNGREP")), na.rm = TRUE)
   ) |>
   mutate(
-    dem_share = dem / (dem + rep),
+    rep_share = rep / (dem + rep),
     winner = if_else(dem > rep, "DEM", "REP")
   )
 
-# Seats and share of the two-party vote
-dem_seats <- sum(districts$winner == "DEM")
-rep_seats <- sum(districts$winner == "REP")
-dem_vote_share <- sum(districts$dem) / sum(districts$dem + districts$rep)
+# Wasted votes (lecture): loser wastes all; winner wastes beyond floor(total/2) + 1
+wasted <- function(a, b) {
+  needed <- floor((a + b) / 2) + 1
+  if_else(a > b, a - needed, a)
+}
 
-# Mean-median score: middle district's Dem share minus the average Dem share
-# (positive = the map helps Democrats)
-mean_share <- mean(districts$dem_share)
-median_share <- median(districts$dem_share)
-mean_median <- median_share - mean_share
+# All statistics for one map (used again in Part 6)
+map_stats <- function(dem, rep) {
+  v <- rep / (dem + rep)
+  tibble(
+    dem_seats = sum(dem > rep),
+    rep_seats = sum(rep > dem),
+    dem_vote_share = sum(dem) / sum(dem + rep),
+    mean_median = mean(v) - median(v),
+    efficiency_gap = (sum(wasted(dem, rep)) - sum(wasted(rep, dem))) / sum(dem + rep)
+  )
+}
 
-plot_shares <- ggplot(districts, aes(x = dem_share,
-                                     y = reorder(factor(district), dem_share),
+stats_2024 <- map_stats(districts$dem, districts$rep)
+
+# Display 1: Republican share in each district, with the mean and median
+mean_v <- mean(districts$rep_share)
+median_v <- median(districts$rep_share)
+
+plot_shares <- ggplot(districts, aes(x = rep_share,
+                                     y = reorder(factor(district), rep_share),
                                      color = winner)) +
   geom_point() +
   geom_vline(xintercept = 0.5, linetype = "dotted") +
-  geom_vline(xintercept = mean_share, color = "black") +
-  geom_vline(xintercept = median_share, color = "black", linetype = "dashed") +
+  geom_vline(xintercept = mean_v, color = "black") +
+  geom_vline(xintercept = median_v, color = "black", linetype = "dashed") +
   scale_color_manual(values = c(DEM = "steelblue", REP = "firebrick")) +
-  labs(x = "Democrat share of the two-party vote",
+  labs(x = "Republican share of the two-party vote",
        y = "District", color = "Winner",
        caption = "Solid line = mean, dashed line = median, dotted = 50%")
 
-# Wasted votes: a function, as the tip suggests
-# Loser: every vote is wasted. Winner: every vote above 50% is wasted.
-wasted_votes <- function(a, b) {
-  if_else(a > b, a - (a + b) / 2, a)
-}
-
-districts <- districts |>
-  mutate(
-    dem_wasted = wasted_votes(dem, rep),
-    rep_wasted = wasted_votes(rep, dem)
-  )
-
-# Efficiency gap: (Rep wasted - Dem wasted) / all votes
-# (positive = the map helps Democrats)
-efficiency_gap <- (sum(districts$rep_wasted) - sum(districts$dem_wasted)) /
-  sum(districts$dem + districts$rep)
-
-# Total wasted votes for each party
+# Display 2: total wasted votes for each party
 wasted_totals <- tibble(
   party = c("DEM", "REP"),
-  wasted = c(sum(districts$dem_wasted), sum(districts$rep_wasted))
+  wasted = c(sum(wasted(districts$dem, districts$rep)),
+             sum(wasted(districts$rep, districts$dem)))
 )
 
 plot_wasted <- ggplot(wasted_totals, aes(x = party, y = wasted, fill = party)) +
@@ -256,12 +252,13 @@ tbl_summary <- tibble(
   statistic = c("Democrat seats", "Republican seats",
                 "Democrat share of seats (%)",
                 "Democrat share of two-party vote (%)",
-                "Mean-median score (%)", "Efficiency gap (%)"),
-  value = c(dem_seats, rep_seats,
-            round(100 * dem_seats / (dem_seats + rep_seats), 1),
-            round(100 * dem_vote_share, 1),
-            round(100 * mean_median, 1),
-            round(100 * efficiency_gap, 1))
+                "Mean-median score (%)",
+                "Efficiency gap, favoring Republicans (%)"),
+  value = c(stats_2024$dem_seats, stats_2024$rep_seats,
+            round(100 * stats_2024$dem_seats / 52, 1),
+            round(100 * stats_2024$dem_vote_share, 1),
+            round(100 * stats_2024$mean_median, 1),
+            round(100 * stats_2024$efficiency_gap, 1))
 )
 ```
 
@@ -341,12 +338,98 @@ new_rep_seats <- sum(new_districts$winner == "REP")
 ```{r}
 #| label: part-6
 #| include: false
-# Your code here.
+# Statistics for the AB 604 map, from the Part 5 re-run (same function as Part 4)
+stats_ab604 <- map_stats(new_districts$dem, new_districts$rep)
+
+# Map 1: 2024 districts, colored by the 2024 winner
+map_2024 <- st_read("data/shapefiles/tl_2024_06_cd119/tl_2024_06_cd119.shp",
+                    quiet = TRUE) |>
+  st_transform(3310) |>
+  mutate(district = as.numeric(CD119FP)) |>
+  left_join(districts, by = "district")
+
+# Map 2: AB 604 districts, colored by the re-run winner
+map_ab604 <- ab604 |>
+  mutate(district = DISTRICT) |>
+  left_join(new_districts, by = "district")
+
+# One plotting function, used for both maps so they look the same
+plot_map <- function(map) {
+  ggplot(map) +
+    geom_sf(aes(fill = winner), color = "white", linewidth = 0.1) +
+    scale_fill_manual(values = c(DEM = "steelblue", REP = "firebrick")) +
+    theme_void() +
+    labs(fill = "Winner")
+}
+
+plot_map_2024 <- plot_map(map_2024)
+plot_map_ab604 <- plot_map(map_ab604)
+
+# The headline comparison table
+tbl_compare <- bind_rows(stats_2024, stats_ab604) |>
+  mutate(map = c("2024 map", "AB 604 map (re-run)"), .before = 1) |>
+  mutate(across(c(dem_vote_share, mean_median, efficiency_gap),
+                ~ round(100 * .x, 1))) |>
+  rename("Map" = map,
+         "Dem seats" = dem_seats,
+         "Rep seats" = rep_seats,
+         "Dem vote share (%)" = dem_vote_share,
+         "Mean-median (%)" = mean_median,
+         "Efficiency gap, favoring R (%)" = efficiency_gap)
+
+# Number for the value box
+seat_change <- stats_ab604$dem_seats - stats_2024$dem_seats
 ```
 
-# Results
+# Results {scrolling="true"}
 
-[Your answer here.]
+## Row {height=18%}
+
+```{r}
+#| content: valuebox
+#| title: "Democrat seats, 2024 map"
+list(icon = "flag", color = "primary", value = stats_2024$dem_seats)
+```
+
+```{r}
+#| content: valuebox
+#| title: "Democrat seats, AB 604 map (re-run)"
+list(icon = "flag-fill", color = "primary", value = stats_ab604$dem_seats)
+```
+
+```{r}
+#| content: valuebox
+#| title: "Change in Democrat seats"
+list(icon = "arrow-up", color = "success", value = paste0("+", seat_change))
+```
+
+## Row {height=55%}
+
+```{r}
+#| title: "2024 map: winner of each district"
+plot_map_2024
+```
+
+```{r}
+#| title: "AB 604 map: winner of each district (re-run of 2024)"
+plot_map_ab604
+```
+
+## Row {height=27%}
+
+```{r}
+#| title: "Same 2024 votes, two maps"
+gt(tbl_compare) |>
+  tab_options(table.width = pct(100))
+```
+
+::: {.card title="Answer to the research question"}
+**Does the AB 604 map increase partisan advantage compared with 2024? Yes.** With the same 2024 votes, Democrats would win **46** seats instead of **43** (Republicans 6 instead of 9). The efficiency gap almost doubles in Democrats' favor, from **−9.2%** to **−17.8%**.
+
+The mean-median moves the other way (+1.5% → −2.8%). The new map creates 23 districts where Republicans get 40–50% and narrowly lose (15 before): that is **cracking**. It raises the median district's Republican share, but Republicans still lose it. So no single measure tells the whole story.
+
+**Caveats:** this assumes the same voters, candidates and turnout under new lines; the AB 604 votes are estimated by area, assuming voters are spread evenly; same-party races count as 100% for that party; 23 votes in 2 unmapped precincts are left out.
+:::
 
 {{< page-code part-6 >}}
 
@@ -411,7 +494,7 @@ new_rep_seats <- sum(new_districts$winner == "REP")
 :::
 
 ::: {.card title="4. Values and duplicates"}
-**Evidence:** the table below. No duplicate precinct keys, all 58 counties, but 1 precinct has district 0 (California's districts are 1 to 52).
+**Evidence:** the Value Check table. No duplicate precinct keys, all 58 counties, but 1 precinct has district 0 (California's districts are 1 to 52).
 
 **Fix:** removed that 1 precinct. It isn't in any district.
 
@@ -489,7 +572,8 @@ gt(tbl_parties)
 
 ```{r}
 #| title: "Partisan advantage under the 2024 map"
-gt(tbl_summary)
+gt(tbl_summary) |>
+  tab_options(table.width = pct(100))
 ```
 
 ::: {.card title="Seats vs votes"}
@@ -501,14 +585,14 @@ Democrats won **60.7%** of the two-party vote but **43 of 52 seats (82.7%)**. Re
 ## Row
 
 ```{r}
-#| title: "Democrat vote share in each district"
+#| title: "Republican vote share in each district"
 plot_shares
 ```
 
 ::: {.card title="Mean-median score: +1.5%"}
-**What it is:** the Democrat share in the middle (median) district minus the average (mean) Democrat share across all districts.
+**Formula (lecture):** M = mean(v) − median(v), where v is the **Republican** share of the two-party vote in each district.
 
-**Answer:** the median district is 63.1% Democrat and the mean is 61.5%, so the score is **+1.5%**. A positive score means the map slightly helps Democrats: the middle district is a bit more Democratic than the average district.
+**Answer:** the mean Republican share is 38.5% and the median is 36.9%, so M = **+1.5%**. A negative M would mean Republicans are advantaged. A positive M means the median district is a bit more Democratic than the average, so the 2024 map **slightly favors Democrats**.
 :::
 
 ## Row
@@ -518,17 +602,19 @@ plot_shares
 plot_wasted
 ```
 
-::: {.card title="Efficiency gap: +9.2%"}
-**What it is:** a vote is "wasted" if it goes to a losing candidate, or to a winner beyond the 50% needed to win. The efficiency gap is (Republican wasted - Democrat wasted) / all votes.
+::: {.card title="Efficiency gap: −9.2% (favoring Republicans)"}
+**Wasted vote:** every vote for the loser, plus the winner's votes beyond ⌊total/2⌋ + 1 (51 of 100).
 
-**Answer:** Republicans wasted about 4.46 million votes and Democrats about 3.07 million, so the gap is **+9.2%**. A positive gap means the map helps Democrats. Many people treat a gap above 7% as a sign of a big partisan advantage.
+**Formula (lecture):** EG favoring Republicans = (Democrat wasted − Republican wasted) / all votes.
+
+**Answer:** Democrats wasted about 3.07 million votes and Republicans about 4.46 million, so EG = **−9.2%**. Negative means the map favors **Democrats** by 9.2% of all votes. Many people treat a gap over 7% as a big partisan advantage.
 :::
 
 {{< page-code part-4 >}}
 
 # Re-running the 2024 Election {scrolling="true"}
 
-## Row {height = 20%}
+## Row {height=20%}
 
 ::: {.card title="Approach: area-weighted interpolation"}
 **What I did:** I put each SR precinct's 2024 House votes on the map, then used `st_interpolate_aw()` to move them into the 52 new AB 604 districts. If a new district line cuts a precinct, each side gets votes in proportion to its share of the precinct's **area**.
@@ -542,7 +628,7 @@ plot_wasted
 Under the AB 604 map, Democrats would have won **46** seats and Republicans **6** (the 2024 map gave 43 and 9).
 :::
 
-## Row {height = 20%}
+## Row {height=20%}
 
 ```{r}
 #| title: "Check: were all the votes kept?"
@@ -556,7 +642,7 @@ The new districts hold **15,059,475** of the **15,059,498** Democrat and Republi
 One problem I caught: the shape-fixing code splits some precincts into several pieces, one row each. Joining votes onto those rows copied the votes and gave **102%**. Putting each precinct's pieces back into one row fixed it.
 :::
 
-## Row {height = 50%}
+## Row {height=50%}
 
 ```{r}
 #| title: "Estimated 2024 votes in each AB 604 district"
@@ -565,3 +651,4 @@ gt(tbl_new) |>
 ```
 
 {{< page-code part-5 >}}
+
